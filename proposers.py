@@ -40,6 +40,10 @@ import pressure_field as pf
 # validator, no None/null spelling mismatch).
 CLEAR = 0
 
+# Credentials are read from here if the environment does not already carry them.
+# Gitignored; see load_local_env below.
+ENV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+
 def patch_schema():
     """Built per call, not at import: the legal meeting ids depend on the loaded
     problem instance, and problems.py can swap that at runtime."""
@@ -148,6 +152,39 @@ def _to_patch(raw, slot):
     }
 
 
+def load_local_env(path=ENV_FILE):
+    """Load KEY=value pairs from a gitignored file into the environment.
+
+    Exists so the credential does not have to live in shell config, where it would be
+    exported into every process on the machine for the sake of one experiment. Here it
+    is readable only by whatever runs out of this directory, and `.env` is gitignored
+    so it cannot be committed by accident.
+
+    A real environment variable always wins (setdefault, not assignment), so this can
+    never silently override a credential the caller deliberately set -- including in
+    CI, where the file will not exist at all.
+    """
+    if not os.path.exists(path):
+        return False
+    mode = os.stat(path).st_mode
+    if mode & 0o077:
+        print(f"[llm] warning: {path} is readable by other users; chmod 600 it")
+    loaded = []
+    with open(path) as handle:
+        for line in handle:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key, value = key.strip(), value.strip().strip("'\"")
+            if key:
+                os.environ.setdefault(key, value)
+                loaded.append(key)
+    if loaded:
+        print(f"[llm] loaded {', '.join(loaded)} from {path}")
+    return bool(loaded)
+
+
 class RandomProposer:
     """The seed's proposer: a uniformly random legal edit. The control arm."""
 
@@ -197,11 +234,19 @@ class LLMProposer:
 
     Cost control, in order of how much they save:
 
-      * caching -- keyed on the rendered prompt, so an identical local situation is
-        never paid for twice. Regions repeat constantly in this problem, so the hit
-        rate is high; --seeds 200 without it would be thousands of calls.
+      * candidate pooling -- one call returns POOL_FACTOR x k candidates, drawn down
+        k at a time across repeat visits to the same region state, and only re-called
+        once the pool is dry.
       * batching -- k candidates come back from a single call, not k calls.
-      * effort=low -- this is a small mechanical suggestion task, not a reasoning one.
+      * effort=low -- where the model supports it. A small mechanical suggestion task.
+
+    Pooling replaced a plain prompt->response cache, which was a bug rather than an
+    optimisation. Serving one frozen answer for a given region state turns a sampler
+    into a fixed policy: if the gate rejects those candidates, the region proposes the
+    identical rejected moves on every future visit and can never escape, while the
+    random arm keeps drawing fresh samples. It measured as a 96% cache hit rate and a
+    worse final schedule than random. That is CLAUDE.md non-negotiable #7 (bounded
+    exploration) being violated by the cache, not by the proposer.
 
     Failure is never papered over. A refusal, a transport error, or a malformed patch
     yields *fewer or zero* candidates for that region this tick and increments a
@@ -217,6 +262,10 @@ class LLMProposer:
     # (does a stronger proposer game a broken signal harder?) wants the strong one.
     DEFAULT_MODEL = "claude-opus-5"
 
+    # Candidates fetched per call, as a multiple of the k asked for. Higher means
+    # fewer calls but staler candidates; 3 keeps three visits' worth in hand.
+    POOL_FACTOR = 3
+
     def __init__(self, model=None, max_calls=None, max_retries=3, client=None):
         self.model = model or self.DEFAULT_MODEL
         self.max_calls = max_calls
@@ -224,7 +273,7 @@ class LLMProposer:
         self._caps = None            # probed lazily on the first call
         self.stats = {
             "calls": 0,          # actual API round-trips
-            "cache_hits": 0,
+            "pool_hits": 0,      # visits served from candidates already in hand
             "patches": 0,
             "rejected": 0,       # returned but malformed
             "refusals": 0,       # stop_reason == "refusal"
@@ -241,34 +290,37 @@ class LLMProposer:
             raise RuntimeError(
                 "The llm proposer needs the Anthropic SDK: pip install anthropic"
             ) from exc
+        load_local_env()
         if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
             # An `ant auth login` profile also works, so this is a hint, not a hard stop.
-            print("[llm] no ANTHROPIC_API_KEY in env; relying on an ant auth profile")
+            print("[llm] no credential in env or .env; relying on an ant auth profile")
         return anthropic.Anthropic(max_retries=max_retries)
 
     def propose(self, schedule, slot, k, signals, weights):
         view = build_region_view(schedule, slot, signals, weights)
-        prompt = render_prompt(view, k)
+        key = render_prompt(view, k)
+        pool = self._cache.setdefault(key, [])
 
-        if prompt in self._cache:
-            self.stats["cache_hits"] += 1
-            raw = self._cache[prompt]
+        if len(pool) >= k:
+            self.stats["pool_hits"] += 1
         else:
+            # Pool is dry (or was never filled): buy a fresh batch of candidates for
+            # this region state. Deliberately NOT "return the previous answer again"
+            # -- see the class docstring.
             if self.max_calls is not None and self.stats["calls"] >= self.max_calls:
                 self.stats["budget_skips"] += 1
-                return []
-            raw = self._call(prompt)
-            if raw is None:
-                return []
-            self._cache[prompt] = raw
+                return pool[:k] and [pool.pop(0) for _ in range(min(k, len(pool)))]
+            want = k * self.POOL_FACTOR
+            raw = self._call(render_prompt(view, want))
+            if raw is not None:
+                for item in raw.get("patches", [])[:want]:
+                    patch = _to_patch(item, slot)
+                    if patch is None:
+                        self.stats["rejected"] += 1
+                    else:
+                        pool.append(patch)
 
-        patches = []
-        for item in raw.get("patches", [])[:k]:
-            patch = _to_patch(item, slot)
-            if patch is None:
-                self.stats["rejected"] += 1
-            else:
-                patches.append(patch)
+        patches = [pool.pop(0) for _ in range(min(k, len(pool)))]
         self.stats["patches"] += len(patches)
         return patches
 
@@ -289,9 +341,14 @@ class LLMProposer:
         caps = {"adaptive_thinking": False, "effort": False}
         try:
             probed = self._client.models.retrieve(self.model).capabilities
-            thinking = probed.get("thinking", {}).get("types", {}).get("adaptive", {})
+            # The SDK hands back a typed model, not a dict -- normalise before walking
+            # it, or every lookup raises and the probe silently reports "supports
+            # nothing", which looks like a correct answer for older models and a
+            # silent capability downgrade for current ones.
+            data = probed.model_dump() if hasattr(probed, "model_dump") else dict(probed)
+            thinking = data.get("thinking", {}).get("types", {}).get("adaptive", {})
             caps["adaptive_thinking"] = bool(thinking.get("supported"))
-            caps["effort"] = bool(probed.get("effort", {}).get("low", {}).get("supported"))
+            caps["effort"] = bool(data.get("effort", {}).get("low", {}).get("supported"))
         except Exception as exc:
             print(f"[llm] capability probe failed ({exc}); "
                   f"using the minimal request shape for {self.model}")

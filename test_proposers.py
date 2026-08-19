@@ -10,6 +10,9 @@ The interesting test is test_locality_is_structural: it asserts the architectura
 property directly rather than trusting a sentence in the prompt.
 """
 
+import os
+import shutil
+import tempfile
 import unittest
 
 import harness as hs
@@ -49,16 +52,34 @@ class FakeMessages:
         return item
 
 
+class TypedCaps:
+    """Mimics the SDK's ModelCapabilities: a pydantic-style object, NOT a dict.
+
+    This is the shape that actually ships. An earlier probe walked it with .get()
+    and raised on every lookup, which the fallback then reported as "supports
+    nothing" -- correct-looking for older models, a silent downgrade for current
+    ones. Hence a test.
+    """
+
+    def __init__(self, data):
+        self._data = data
+
+    def model_dump(self):
+        return self._data
+
+
 class FakeModels:
     """Stands in for the Models API capability probe."""
 
-    def __init__(self, caps):
+    def __init__(self, caps, typed=False):
         self._caps = caps
+        self._typed = typed
 
     def retrieve(self, model):
         if self._caps is None:
             raise RuntimeError("models endpoint unavailable")
-        return type("Model", (), {"capabilities": self._caps})()
+        caps = TypedCaps(self._caps) if self._typed else self._caps
+        return type("Model", (), {"capabilities": caps})()
 
 
 MODERN = {"thinking": {"types": {"adaptive": {"supported": True}}},
@@ -68,9 +89,9 @@ LEGACY = {"thinking": {"types": {"adaptive": {"supported": False}}},
 
 
 class FakeClient:
-    def __init__(self, script, caps=MODERN):
+    def __init__(self, script, caps=MODERN, typed_caps=False):
         self.messages = FakeMessages(script)
-        self.models = FakeModels(caps)
+        self.models = FakeModels(caps, typed=typed_caps)
 
 
 OK = '{"patches": [{"room": "R1", "meeting": 2, "why": "fills the gap"}]}'
@@ -157,12 +178,25 @@ class TestLLMProposer(unittest.TestCase):
         self.assertEqual(patches, [{"cell": ("R1", 0), "new_value": 2}])
         self.assertEqual(p.stats["calls"], 1)
 
-    def test_identical_region_is_never_paid_for_twice(self):
-        p = proposers.LLMProposer(client=FakeClient([FakeResponse(OK)]))
-        self._propose(p)
-        self._propose(p)
-        self.assertEqual(p.stats["calls"], 1)
-        self.assertEqual(p.stats["cache_hits"], 1)
+    def test_repeat_visits_draw_down_a_pool_rather_than_replaying_one_answer(self):
+        """Serving one frozen answer per region state starves exploration: rejected
+        candidates get re-proposed forever and the region cannot escape. A revisit
+        must consume unserved candidates, never re-serve the same ones."""
+        batch = ('{"patches": [' + ", ".join(
+            f'{{"room": "R1", "meeting": {m}, "why": "x"}}' for m in (1, 2, 3, 4)) + ']}')
+        p = proposers.LLMProposer(client=FakeClient([FakeResponse(batch)]))
+        first = self._propose(p, k=2)
+        second = self._propose(p, k=2)
+        self.assertEqual(p.stats["calls"], 1)       # one call served both visits
+        self.assertEqual(p.stats["pool_hits"], 1)
+        self.assertNotEqual(first, second)          # and they are DIFFERENT candidates
+
+    def test_exhausted_pool_triggers_a_fresh_call(self):
+        batch = '{"patches": [{"room": "R1", "meeting": 1, "why": "x"}]}'
+        p = proposers.LLMProposer(client=FakeClient([FakeResponse(batch)]))
+        self._propose(p, k=1)
+        self._propose(p, k=1)
+        self.assertEqual(p.stats["calls"], 2)
 
     def test_different_region_is_a_separate_call(self):
         p = proposers.LLMProposer(client=FakeClient([FakeResponse(OK)]))
@@ -211,6 +245,16 @@ class TestLLMProposer(unittest.TestCase):
         # structured outputs are supported on both, so this must survive either way
         self.assertIn("format", sent["output_config"])
 
+    def test_probe_reads_the_sdk_typed_capabilities_object(self):
+        """The real SDK returns ModelCapabilities, not a dict. Walking it with .get()
+        raised, and the fallback made that look like 'model supports nothing'."""
+        p = proposers.LLMProposer(
+            client=FakeClient([FakeResponse(OK)], caps=MODERN, typed_caps=True))
+        self._propose(p)
+        sent = p._client.messages.calls[0]
+        self.assertEqual(sent["thinking"], {"type": "adaptive"})
+        self.assertEqual(sent["output_config"]["effort"], "low")
+
     def test_capability_probe_failure_falls_back_to_minimal_shape(self):
         p = proposers.LLMProposer(client=FakeClient([FakeResponse(OK)], caps=None))
         self._propose(p)
@@ -230,6 +274,48 @@ class TestLLMProposer(unittest.TestCase):
         p = proposers.LLMProposer(client=FakeClient([RuntimeError("boom")]))
         self.assertEqual(self._propose(p, k=4), [])
         self.assertEqual(p.stats["patches"], 0)
+
+
+class TestLocalEnvLoader(unittest.TestCase):
+    """The credential path, so a broken loader fails a test rather than a live run."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.path = os.path.join(self.tmp, ".env")
+        self._saved = dict(os.environ)
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self._saved)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write(self, text, mode=0o600):
+        with open(self.path, "w") as handle:
+            handle.write(text)
+        os.chmod(self.path, mode)
+
+    def test_loads_pairs_and_ignores_comments_and_blanks(self):
+        self._write("# a comment\n\nANTHROPIC_API_KEY=sk-ant-test\nOTHER = spaced \n")
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+        os.environ.pop("OTHER", None)
+        self.assertTrue(proposers.load_local_env(self.path))
+        self.assertEqual(os.environ["ANTHROPIC_API_KEY"], "sk-ant-test")
+        self.assertEqual(os.environ["OTHER"], "spaced")
+
+    def test_strips_surrounding_quotes(self):
+        self._write("ANTHROPIC_API_KEY='sk-ant-quoted'\n")
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+        proposers.load_local_env(self.path)
+        self.assertEqual(os.environ["ANTHROPIC_API_KEY"], "sk-ant-quoted")
+
+    def test_a_real_environment_variable_always_wins(self):
+        self._write("ANTHROPIC_API_KEY=from-file\n")
+        os.environ["ANTHROPIC_API_KEY"] = "from-environment"
+        proposers.load_local_env(self.path)
+        self.assertEqual(os.environ["ANTHROPIC_API_KEY"], "from-environment")
+
+    def test_missing_file_is_not_an_error(self):
+        self.assertFalse(proposers.load_local_env(os.path.join(self.tmp, "nope")))
 
 
 class TestHarnessIntegration(unittest.TestCase):

@@ -291,10 +291,10 @@ def report_proposer(proposer):
     s = proposer.stats
     if proposer.name == "random":
         return
-    total = s["calls"] + s.get("cache_hits", 0)
-    hit_rate = s.get("cache_hits", 0) / total * 100 if total else 0
+    total = s["calls"] + s.get("pool_hits", 0)
+    hit_rate = s.get("pool_hits", 0) / total * 100 if total else 0
     print(f"proposer    {proposer.name} │ {s['calls']} API calls, "
-          f"{s.get('cache_hits', 0)} cache hits ({hit_rate:.0f}%) │ "
+          f"{s.get('pool_hits', 0)} served from pool ({hit_rate:.0f}%) │ "
           f"{s['patches']} patches proposed")
     bad = (s.get("rejected", 0) + s.get("refusals", 0)
            + s.get("errors", 0) + s.get("budget_skips", 0))
