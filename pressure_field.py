@@ -3,6 +3,10 @@ pressure_field.py
 A minimal, runnable Python port of the core mechanics from
 Govcraft/pressure-field-experiment (the Rust repo + paper).
 
+Derived from that project, Copyright (c) 2025 roland@govcraft.ai, which is
+offered under MIT OR Apache-2.0; this port is distributed under the MIT option.
+See NOTICE at the repository root for the full upstream license text.
+
 The original uses LLM "actors" proposing schedule edits. Here the actor is a
 dumb random proposer so you can run it with zero dependencies and watch the
 coordination machinery work on its own.

@@ -1,0 +1,46 @@
+THIRD-PARTY NOTICES
+===================
+
+This project contains code derived from a third-party work. The notice and
+license text below are reproduced as required by that work's license.
+
+-------------------------------------------------------------------------------
+pressure-field-experiment
+-------------------------------------------------------------------------------
+
+`pressure_field.py` in this repository is a Python port of the core mechanics
+(pressure signals, exponential decay, validate-on-fork, the tick loop) of:
+
+    pressure-field-experiment
+    https://github.com/Govcraft/pressure-field-experiment
+    Copyright (c) 2025 roland@govcraft.ai
+
+The upstream project is offered under MIT OR Apache-2.0. This port is
+distributed under the MIT option, whose full text follows.
+
+Everything else in this repository — the instrumented harness, the Goodhart
+audit, the separability probe, the problem generators, the proposer layer, the
+test suite, and the findings recorded in learnings.md — is original work by the
+copyright holder named in LICENSE and is not derived from the upstream project.
+
+    MIT License
+
+    Copyright (c) 2025 roland@govcraft.ai
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.

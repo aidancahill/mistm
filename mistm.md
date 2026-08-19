@@ -233,30 +233,7 @@ reserve a fraction of agents that ignore the trace -> restores plasticity
 
 ---
 
-## 8. The learning path (build, don't read)
-
-- **Step 0 — Live inside the toy (a few evenings).** Run `pressure_field.py`; break it on purpose
-  (huge decay → freeze; tiny decay → thrash; gut the overlap weight → "fine"-scoring garbage). Done
-  when you can predict a knob change before running.
-- **Step 1 — Bandit from scratch (a weekend).** 5 hidden-payout machines; implement epsilon-greedy →
-  softmax → Thompson sampling. *The keystone.* Read Sutton & Barto ch. 2.
-- **Step 2 — Ant shortest-path (a weekend).** ~80 lines: deposit + evaporation + roulette on a graph.
-  Then read the ACOpy source. The purest stigmergy exercise.
-- **Step 3 — Fuse the two (a few evenings).** Pheromone graph whose edge choice uses Thompson sampling.
-  The constellation collapses into one thing here.
-- **Step 4 — Real agents (a weekend).** Replace the random proposer in `pressure_field.py` with a live
-  LLM call; keep validate-on-fork so bad proposals are rejected. Where Goodhart, cost, latency first bite.
-- **Step 5 — Point it at something real.** Instrument one small coordination problem's shared medium.
-  The proof of understanding is *choosing the pressure/pheromone signal and defending it against gaming.*
-
-**Pacing:** Steps 0–2 are ~80% of the real understanding; the rest is recombination.
-
-**Resources:** Sutton & Barto *RL: An Introduction* (free; ch. 2 = bandits); Dorigo & Stützle *Ant Colony
-Optimization* (canon); 3Blue1Brown (math intuition); ACOpy / scikit-opt source (clean real code).
-
----
-
-## 9. Artifacts created in this exploration
+## 8. Artifacts created in this exploration
 
 - **`pressure_field.py`** — zero-dependency Python port of the full pressure-field loop (signals → pressure →
   decay → propose → validate-on-fork → reinforce → inhibit). The Step-0 sandbox; everything else builds from it.
@@ -265,7 +242,7 @@ Optimization* (canon); 3Blue1Brown (math intuition); ACOpy / scikit-opt source (
 
 ---
 
-## 10. Open threads & caveats
+## 9. Open threads & caveats
 
 - `pssah4/stigmergy` and the Hanke whitepaper remain **unverified**; if they become public with readable code,
   re-evaluate as the capability-selection reference.
