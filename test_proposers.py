@@ -49,9 +49,28 @@ class FakeMessages:
         return item
 
 
+class FakeModels:
+    """Stands in for the Models API capability probe."""
+
+    def __init__(self, caps):
+        self._caps = caps
+
+    def retrieve(self, model):
+        if self._caps is None:
+            raise RuntimeError("models endpoint unavailable")
+        return type("Model", (), {"capabilities": self._caps})()
+
+
+MODERN = {"thinking": {"types": {"adaptive": {"supported": True}}},
+          "effort": {"low": {"supported": True}}}
+LEGACY = {"thinking": {"types": {"adaptive": {"supported": False}}},
+          "effort": {"low": {"supported": False}}}
+
+
 class FakeClient:
-    def __init__(self, script):
+    def __init__(self, script, caps=MODERN):
         self.messages = FakeMessages(script)
+        self.models = FakeModels(caps)
 
 
 OK = '{"patches": [{"room": "R1", "meeting": 2, "why": "fills the gap"}]}'
@@ -174,6 +193,30 @@ class TestLLMProposer(unittest.TestCase):
         patches = self._propose(p, k=4)
         self.assertEqual(len(patches), 1)
         self.assertEqual(p.stats["rejected"], 1)
+
+    def test_request_shape_follows_probed_capabilities(self):
+        """Swapping models must stay a one-flag change: parameters that 400 on older
+        models (adaptive thinking, effort) are only sent when the model supports them."""
+        modern = proposers.LLMProposer(client=FakeClient([FakeResponse(OK)], caps=MODERN))
+        self._propose(modern)
+        sent = modern._client.messages.calls[0]
+        self.assertEqual(sent["thinking"], {"type": "adaptive"})
+        self.assertEqual(sent["output_config"]["effort"], "low")
+
+        legacy = proposers.LLMProposer(client=FakeClient([FakeResponse(OK)], caps=LEGACY))
+        self._propose(legacy)
+        sent = legacy._client.messages.calls[0]
+        self.assertNotIn("thinking", sent)
+        self.assertNotIn("effort", sent["output_config"])
+        # structured outputs are supported on both, so this must survive either way
+        self.assertIn("format", sent["output_config"])
+
+    def test_capability_probe_failure_falls_back_to_minimal_shape(self):
+        p = proposers.LLMProposer(client=FakeClient([FakeResponse(OK)], caps=None))
+        self._propose(p)
+        sent = p._client.messages.calls[0]
+        self.assertNotIn("thinking", sent)
+        self.assertNotIn("effort", sent["output_config"])
 
     def test_call_budget_stops_spending(self):
         p = proposers.LLMProposer(max_calls=1, client=FakeClient([FakeResponse(OK)]))

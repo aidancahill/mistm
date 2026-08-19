@@ -221,6 +221,7 @@ class LLMProposer:
         self.model = model or self.DEFAULT_MODEL
         self.max_calls = max_calls
         self._cache = {}
+        self._caps = None            # probed lazily on the first call
         self.stats = {
             "calls": 0,          # actual API round-trips
             "cache_hits": 0,
@@ -271,20 +272,55 @@ class LLMProposer:
         self.stats["patches"] += len(patches)
         return patches
 
+    def _capabilities(self):
+        """Ask the Models API what this model actually supports, rather than carrying
+        a hardcoded table that goes stale every release.
+
+        This matters the moment you pass --llm-model: adaptive thinking and the effort
+        parameter exist on the current flagships but 400 on older ones (Haiku 4.5
+        among them), while structured outputs work on both. Probing costs one cheap
+        call at startup and means swapping models stays the one-flag change the
+        architecture claims it is.
+
+        Any failure falls back to the minimal request shape, which every model accepts.
+        """
+        if self._caps is not None:
+            return self._caps
+        caps = {"adaptive_thinking": False, "effort": False}
+        try:
+            probed = self._client.models.retrieve(self.model).capabilities
+            thinking = probed.get("thinking", {}).get("types", {}).get("adaptive", {})
+            caps["adaptive_thinking"] = bool(thinking.get("supported"))
+            caps["effort"] = bool(probed.get("effort", {}).get("low", {}).get("supported"))
+        except Exception as exc:
+            print(f"[llm] capability probe failed ({exc}); "
+                  f"using the minimal request shape for {self.model}")
+        print(f"[llm] {self.model}: adaptive thinking="
+              f"{caps['adaptive_thinking']}, effort={caps['effort']}")
+        self._caps = caps
+        return caps
+
+    def _request_kwargs(self, prompt):
+        caps = self._capabilities()
+        output_config = {"format": {"type": "json_schema", "schema": patch_schema()}}
+        if caps["effort"]:
+            # A small mechanical suggestion task, not a reasoning one.
+            output_config["effort"] = "low"
+        kwargs = {
+            "model": self.model,
+            "max_tokens": 2048,
+            "system": SYSTEM,
+            "output_config": output_config,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if caps["adaptive_thinking"]:
+            kwargs["thinking"] = {"type": "adaptive"}
+        return kwargs
+
     def _call(self, prompt):
         self.stats["calls"] += 1
         try:
-            response = self._client.messages.create(
-                model=self.model,
-                max_tokens=2048,
-                system=SYSTEM,
-                thinking={"type": "adaptive"},
-                output_config={
-                    "effort": "low",
-                    "format": {"type": "json_schema", "schema": patch_schema()},
-                },
-                messages=[{"role": "user", "content": prompt}],
-            )
+            response = self._client.messages.create(**self._request_kwargs(prompt))
         except Exception as exc:                    # transport, rate limit, 5xx after retries
             self.stats["errors"] += 1
             print(f"[llm] call failed, proposing nothing this region: {exc}")
