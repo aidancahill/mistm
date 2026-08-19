@@ -26,6 +26,7 @@ import statistics
 from dataclasses import dataclass
 
 import pressure_field as pf
+import proposers
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -43,6 +44,9 @@ class Config:
     bump: float = 0.4             # FITNESS_BUMP
     half_life: float = 5          # DECAY_HALF_LIFE
     proposals: int = 4            # PROPOSALS_PER_REGION
+    proposer: str = "random"      # "random" (control arm) | "llm" (live Claude call)
+    llm_model: str = None         # None = proposers.LLMProposer.DEFAULT_MODEL
+    llm_max_calls: int = None     # hard ceiling on API round-trips per experiment
     validate: bool = True         # False = apply a random proposal, no gate
     decay: bool = True            # False = traces never erode
     max_ticks: int = 200
@@ -60,6 +64,9 @@ class Config:
             f"thr={self.threshold}", f"inh={self.inhibition}",
             f"bump={self.bump}", f"hl={self.half_life}", f"prop={self.proposals}",
         ]
+        if self.proposer != "random":
+            parts.insert(1, f"proposer={self.proposer}"
+                            f"({self.llm_model or proposers.LLMProposer.DEFAULT_MODEL})")
         if self.signal == "coverage":
             parts.insert(3, f"dupW={self.dup_weight}")
         if not self.validate:
@@ -130,7 +137,7 @@ def cell_str(patch):
 # Instrumented tick — mirrors pf.tick() phase by phase, but narrates and counts.
 # ─────────────────────────────────────────────────────────────────────────────
 
-def tick(schedule, states, now, cfg, log, c):
+def tick(schedule, states, now, cfg, log, c, proposer):
     # ---- Phase 1: DECAY ----
     if cfg.decay:
         for slot, st in states.items():
@@ -157,8 +164,12 @@ def tick(schedule, states, now, cfg, log, c):
             log(2, f"  slot {slot}  P={p:.2f}  SKIP: inhibited until t{st.suppress_until}")
             continue
         log(2, f"  slot {slot}  P={p:.2f}  ACTIVE → {cfg.proposals} proposals")
-        for _ in range(cfg.proposals):
-            candidates.append((slot, pf.propose_patch(schedule, slot)))
+        # The proposer sees this region's cells and its own signal readings. It never
+        # receives `schedule` for any other slot -- locality is structural, not asked for.
+        region_signals = measure_signals(schedule, slot, cfg)
+        for patch in proposer.propose(schedule, slot, cfg.proposals,
+                                      region_signals, cfg.weights):
+            candidates.append((slot, patch))
     c["proposals"] += len(candidates)
 
     # ---- Phase 3: VALIDATE on forks ----
@@ -240,11 +251,14 @@ def audit(schedule):
 # Run one experiment with one seed.
 # ─────────────────────────────────────────────────────────────────────────────
 
-def run_once(seed, cfg, verbosity):
+def run_once(seed, cfg, verbosity, proposer=None):
     def log(level, msg):
         if verbosity >= level:
             print(msg)
 
+    if proposer is None:
+        proposer = proposers.build(cfg.proposer, model=cfg.llm_model,
+                                   max_calls=cfg.llm_max_calls)
     random.seed(seed)
     schedule = pf.fresh_schedule()
     states = {slot: pf.RegionState() for slot in pf.SLOTS}
@@ -256,7 +270,7 @@ def run_once(seed, cfg, verbosity):
 
     solved_at = None
     for now in range(cfg.max_ticks):
-        tick(schedule, states, now, cfg, log, counters)
+        tick(schedule, states, now, cfg, log, counters, proposer)
         if total_pressure(schedule, cfg) == 0:
             solved_at = now
             break
@@ -264,8 +278,27 @@ def run_once(seed, cfg, verbosity):
     result = {"seed": seed, "solved_at": solved_at,
               "final_pressure": total_pressure(schedule, cfg),
               "audit": audit(schedule), "counters": counters,
-              "schedule": schedule}
+              "schedule": schedule, "proposer": proposer}
     return result
+
+
+def report_proposer(proposer):
+    """Only interesting for the llm arm: what did the proposals actually cost, and
+    how often did the proposer fail? Failures are reported, never silently absorbed."""
+    s = proposer.stats
+    if proposer.name == "random":
+        return
+    total = s["calls"] + s.get("cache_hits", 0)
+    hit_rate = s.get("cache_hits", 0) / total * 100 if total else 0
+    print(f"proposer    {proposer.name} │ {s['calls']} API calls, "
+          f"{s.get('cache_hits', 0)} cache hits ({hit_rate:.0f}%) │ "
+          f"{s['patches']} patches proposed")
+    bad = (s.get("rejected", 0) + s.get("refusals", 0)
+           + s.get("errors", 0) + s.get("budget_skips", 0))
+    if bad:
+        print(f"            FAILURES: {s.get('rejected', 0)} malformed, "
+              f"{s.get('refusals', 0)} refused, {s.get('errors', 0)} errored, "
+              f"{s.get('budget_skips', 0)} skipped (call budget)")
 
 
 def report_single(r, cfg):
@@ -293,6 +326,7 @@ def report_single(r, cfg):
           f"{c['improving']} improving ({eff:.0f}%) │ {c['applied']} applied │ "
           f"{c['rejected_neutral']} neutral, {c['rejected_worse']} harmful rejected")
     print(f"skips: {c['skip_threshold']} below-threshold, {c['skip_inhibited']} inhibited")
+    report_proposer(r["proposer"])
     n = c["applied_checked"]
     if n:
         print(f"separability: {c['collateral_region']}/{n} applied moves raised another "
@@ -304,7 +338,12 @@ def report_single(r, cfg):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def run_many(n_seeds, cfg):
-    results = [run_once(seed, cfg, verbosity=0) for seed in range(n_seeds)]
+    # One proposer across every seed: for the llm arm that shares the prompt cache,
+    # which is the difference between hundreds of API calls and thousands.
+    proposer = proposers.build(cfg.proposer, model=cfg.llm_model,
+                               max_calls=cfg.llm_max_calls)
+    results = [run_once(seed, cfg, verbosity=0, proposer=proposer)
+               for seed in range(n_seeds)]
     solved = [r for r in results if r["solved_at"] is not None]
     ticks = [r["solved_at"] for r in solved]
     gamed = [r for r in solved if r["audit"]["gamed"]]
@@ -329,6 +368,8 @@ def run_many(n_seeds, cfg):
         print(f"separability {coll_r}/{appl} applied moves raised another region "
               f"({coll_r/appl*100:.1f}%) │ {coll_t}/{appl} raised TOTAL pressure "
               f"({coll_t/appl*100:.1f}%)")
+
+    report_proposer(proposer)
 
     # paste-ready row for learnings.md
     med = f"{statistics.median(ticks):.0f}" if ticks else "—"
@@ -358,6 +399,13 @@ def main():
     ap.add_argument("--half-life", type=float, default=5)
     ap.add_argument("--proposals", type=int, default=4)
     ap.add_argument("--max-ticks", type=int, default=200)
+    ap.add_argument("--proposer", choices=["random", "llm"], default="random",
+                    help="random = the seed's control arm; llm = a live Claude call")
+    ap.add_argument("--llm-model", default=None,
+                    help=f"default {proposers.LLMProposer.DEFAULT_MODEL}; "
+                         "claude-haiku-4-5 is the cheap arm")
+    ap.add_argument("--llm-max-calls", type=int, default=None,
+                    help="hard ceiling on API round-trips (cache hits are free)")
     ap.add_argument("--no-validate", action="store_true",
                     help="kill the gate: apply a random proposal unconditionally")
     ap.add_argument("--no-decay", action="store_true",
@@ -369,6 +417,8 @@ def main():
                  threshold=args.threshold, inhibition=args.inhibition,
                  bump=args.bump, half_life=args.half_life,
                  proposals=args.proposals, max_ticks=args.max_ticks,
+                 proposer=args.proposer, llm_model=args.llm_model,
+                 llm_max_calls=args.llm_max_calls,
                  validate=not args.no_validate, decay=not args.no_decay)
 
     if args.seeds:
