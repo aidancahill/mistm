@@ -134,7 +134,8 @@ it contains inspiration repos and other reference materials.
 - Run the sandbox: `python3 pressure_field.py`
 - Run experiments: `python3 harness.py --seed 7 -vv` (deep trace) or
   `python3 harness.py --seeds 200 [--knobs…]` (statistics; prints a row for `learnings.md`)
-- Test: `<add test command>`
+- Test: `python3 -m unittest -v test_proposers` (offline; no API key needed)
+- LLM arm: `python3 harness.py --seeds 50 --signal coverage --proposer llm --llm-max-calls 200`
 - Lint/format: `<add command>`
 
 ---
