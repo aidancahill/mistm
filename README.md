@@ -42,6 +42,30 @@ outcome. Measuring **coverage** (is every meeting placed exactly once) instead o
 **occupancy** (is every cell full) takes gaming to zero *and converges faster*, because the
 old signal was spending ticks filling cells the objective never wanted filled.
 
+### It gets worse at scale — and the toy was the dangerous case
+
+Scaling to 20 meetings / 6 rooms / 10 slots doesn't make `occupancy` game *more*. It makes
+it stop working at all:
+
+| instance | meetings | cells | `occupancy` | `coverage` |
+|---|---|---|---|---|
+| toy | 4 | 8 | 100% solve, **100% gamed** | 100% solve, 0% gamed |
+| medium | 10 | 24 | **0% solve** | 100% solve, 0% gamed |
+| scaled | 20 | 60 | **0% solve** | 100% solve, 0% gamed |
+
+The stalled runs are genuinely stuck, not slow — identical final state at 200 ticks and at
+3000 — parked at median pressure 3.33 with 22 duplicate placements and 3 meetings never
+placed. Same arithmetic as before, past a tipping point: zero gap pressure needs all 60 cells
+filled from 20 meetings, and the overlap term outweighs the gap term long before that.
+
+Which means **a signal that is merely wrong looks perfect at small scale and broken at large
+scale.** That's the worst possible ordering — the regime where you'd prototype is exactly the
+regime where the defect is invisible.
+
+*(Instances are **planted**: a conflict-free schedule is laid down first and the meetings read
+off it, so a perfect solution provably exists and a 0% solve rate is the search failing, not
+an unsatisfiable instance.)*
+
 ### The fix falsifies one of the project's own rules
 
 `CLAUDE.md` lists separability as a non-negotiable: a region's signal must depend only on that
@@ -54,8 +78,29 @@ duplicate term reads cross-region state. So the bench measures the cost:
 
 And coverage still solves 200/200, faster than the provably-separable arm. So separability is
 **sufficient** for convergence here, not **necessary** — the threshold + inhibition + validate
-ratchet absorbs roughly a quarter of globally-harmful accepted moves without diverging. That
-tolerance is probably scale-dependent; re-testing at ~20 meetings is the next open item.
+ratchet absorbs roughly a quarter of globally-harmful accepted moves without diverging, at
+every scale tested.
+
+**And the rule's stated remedy is backwards.** `CLAUDE.md` said "if fixing one thing can break
+another, decompose further." Holding the board fixed at 20 meetings / 60 cells / one people
+pool and varying *only* the partition:
+
+| regions | cells per region | collateral |
+|---|---|---|
+| 2 | 30 | **1.8%** |
+| 4 | 15 | 7.3% |
+| 10 | 6 | 23.4% |
+
+Finer decomposition makes cross-region damage strictly *worse*. Collateral tracks region
+**size**, monotonically across every instance measured — not region count, and not problem
+size. The mechanism is obvious in hindsight: the only coupling `coverage` introduces is the
+duplicate term, so a move does collateral damage exactly when the other copy of that meeting
+lives in a different region. Fatten the regions and more of those pairs fall inside one, where
+they're that region's own business.
+
+The 2-region row was run as a **prediction**, not an observation — region size 30 was expected
+to land below the 4-region 7.3% before the run, and did. Caveats, including two earlier
+controls that failed and why, are in `learnings.md`.
 
 ---
 
@@ -70,6 +115,8 @@ python3 harness.py --seeds 200                         # 200-seed statistics (oc
 python3 harness.py --seeds 200 --signal coverage       # the fixed signal
 python3 harness.py --seeds 200 --no-validate           # falsify non-negotiable #5
 python3 harness.py --seeds 200 --overlap-weight 0.4    # break it a different way
+python3 harness.py --problem scaled --signal coverage --seeds 200   # 20 meetings, 60 cells
+python3 harness.py --problem wide --problem tall                    # the partition control pair
 ```
 
 Swapping the random proposer for a live Claude call is one flag — nothing else in the loop
@@ -98,6 +145,7 @@ change produces a number rather than an impression.
 | file | role |
 |---|---|
 | `pressure_field.py` | The clean seed. The whole loop in one readable file, heavily commented against the source paper's notation. |
+| `problems.py` | Problem instances, so scale is a flag. Planted generators guarantee feasibility; includes the matched pair used to isolate partition from problem size. |
 | `harness.py` | The lab bench. Every constant is a flag; kill switches for the load-bearing mechanisms; the Goodhart audit and separability probe. |
 | `proposers.py` | The PROPOSE step behind one interface: random (control), LLM (live Claude), scripted (offline testing). Locality is enforced structurally — a proposer is handed one region and never sees the rest of the board. |
 | `test_proposers.py` | Offline tests, including the separability property as an executable assertion. |
@@ -139,9 +187,16 @@ so that "did it actually work" has an unambiguous answer.
 - [x] Zero-dependency pressure-field loop with validate-on-fork
 - [x] Instrumented bench: kill switches, 200-seed stats, Goodhart audit
 - [x] Find and fix the gaming mode; measure what the fix cost
-- [ ] Scale to ~20 meetings / 6 rooms / 10 slots and re-run the separability probe
+- [x] Scale to 20 meetings / 6 rooms / 10 slots and re-run the separability probe
+- [x] Isolate what actually drives cross-region damage (region size, not region count)
 - [ ] Swap the random proposer for a live LLM, run it against **both** signals
 - [ ] Probabilistic (softmax / Thompson) selection instead of best-per-region
+
+The scale-up also found the *proposer's* wall, which is where the LLM arm should be pointed
+first: on the `dense` instance (20 meetings into 24 cells, so 83% of the board must be filled)
+only **0.5%** of random single-cell proposals are improving, because escaping needs a
+coordinated swap that a single-cell edit cannot express. Solve rate there is 2-4%. That is a
+far better test of a smarter proposer than the toy, where random search already wins.
 
 The LLM step is the one worth waiting for. The bet: a stronger proposer makes the *occupancy*
 arm **worse**, because it finds the duplicate exploit faster and more reliably than random

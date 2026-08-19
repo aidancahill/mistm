@@ -26,6 +26,7 @@ import statistics
 from dataclasses import dataclass
 
 import pressure_field as pf
+import problems
 import proposers
 
 
@@ -44,6 +45,7 @@ class Config:
     bump: float = 0.4             # FITNESS_BUMP
     half_life: float = 5          # DECAY_HALF_LIFE
     proposals: int = 4            # PROPOSALS_PER_REGION
+    problem: str = "toy"          # see problems.py: toy | medium | scaled
     proposer: str = "random"      # "random" (control arm) | "llm" (live Claude call)
     llm_model: str = None         # None = proposers.LLMProposer.DEFAULT_MODEL
     llm_max_calls: int = None     # hard ceiling on API round-trips per experiment
@@ -59,6 +61,7 @@ class Config:
     def knobs(self):
         """One-line knob summary for logs and the lab notebook."""
         parts = [
+            f"prob={self.problem}",
             f"sig={self.signal}",
             f"gapW={self.gap_weight}", f"ovlW={self.overlap_weight}",
             f"thr={self.threshold}", f"inh={self.inhibition}",
@@ -353,6 +356,20 @@ def run_many(n_seeds, cfg):
     print(f"EXPERIMENT  {n_seeds} seeds, max {cfg.max_ticks} ticks")
     print(f"knobs       {cfg.knobs()}")
     print(f"solve rate  {len(solved)}/{n_seeds} ({len(solved)/n_seeds*100:.0f}%)")
+
+    # A 0% solve rate on its own says nothing about the failure mode: stuck at a
+    # plateau, still descending when the budget ran out, and oscillating all look
+    # identical from the solve rate alone. Report where the unsolved runs stopped.
+    stuck = [r for r in results if r["solved_at"] is None]
+    if stuck:
+        finals = sorted(r["final_pressure"] for r in stuck)
+        dups = [r["audit"]["duplicates"] for r in stuck]
+        missing = [len(r["audit"]["missing"]) for r in stuck]
+        print(f"unsolved    {len(stuck)} runs stalled │ final pressure "
+              f"median {statistics.median(finals):.2f} "
+              f"(min {finals[0]:.2f}, max {finals[-1]:.2f}) │ "
+              f"median {statistics.median(dups):.0f} duplicate placements, "
+              f"{statistics.median(missing):.0f} meetings never placed")
     if ticks:
         print(f"ticks       median {statistics.median(ticks):.0f} │ "
               f"mean {statistics.mean(ticks):.1f} │ "
@@ -399,6 +416,8 @@ def main():
     ap.add_argument("--half-life", type=float, default=5)
     ap.add_argument("--proposals", type=int, default=4)
     ap.add_argument("--max-ticks", type=int, default=200)
+    ap.add_argument("--problem", choices=sorted(problems.REGISTRY), default="toy",
+                    help="problem instance to run (see problems.py)")
     ap.add_argument("--proposer", choices=["random", "llm"], default="random",
                     help="random = the seed's control arm; llm = a live Claude call")
     ap.add_argument("--llm-model", default=None,
@@ -417,9 +436,13 @@ def main():
                  threshold=args.threshold, inhibition=args.inhibition,
                  bump=args.bump, half_life=args.half_life,
                  proposals=args.proposals, max_ticks=args.max_ticks,
-                 proposer=args.proposer, llm_model=args.llm_model,
+                 problem=args.problem, proposer=args.proposer, llm_model=args.llm_model,
                  llm_max_calls=args.llm_max_calls,
                  validate=not args.no_validate, decay=not args.no_decay)
+
+    problem = problems.get(cfg.problem)
+    pf.load_problem(problem)
+    print(problem.describe())
 
     if args.seeds:
         run_many(args.seeds, cfg)

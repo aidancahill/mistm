@@ -41,7 +41,15 @@ signal, will climb the global hill — *if and only if* the constraints below ho
    half-life). No permanent traces. A monotonic medium (e.g. a CRDT/ledger) must add explicit
    expiry logic. Stale signal pointing the wrong way is the most dangerous failure mode.
 4. **Separability.** A region's signal depends only on that region. A local improvement must
-   never be able to worsen the whole. If fixing one thing can break another, decompose further.
+   never be able to worsen the whole. If fixing one thing can break another, **re-cut the
+   regions so the interaction falls inside one of them.**
+   *Amended 2026-08-18, measured.* This used to read "decompose further", which is backwards.
+   At fixed board area, finer regions push more interactions across boundaries and make
+   cross-region damage strictly worse: collateral rises monotonically as regions shrink
+   (30 cells/region -> 1.8%, 15 -> 7.3%, 6 -> ~19-23%, 2 -> 28.8%). Coarser, better-aligned
+   regions are the fix. Also note the constraint is softer than stated: the coverage signal
+   violates it on ~19% of accepted moves and still converges 200/200 at every scale tested.
+   See the scale series in `learnings.md`.
 5. **Validate before write.** No move enters the shared state unless it has been checked on a
    *copy* (validate-on-fork) and measurably improves the target. Reject silently otherwise.
 6. **Reinforce only on grounded, delayed truth.** Deposit reward only for outcomes that

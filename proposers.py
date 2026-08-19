@@ -40,29 +40,32 @@ import pressure_field as pf
 # validator, no None/null spelling mismatch).
 CLEAR = 0
 
-PATCH_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "patches": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "room": {"type": "string", "enum": list(pf.ROOMS)},
-                    "meeting": {
-                        "type": "integer",
-                        "enum": [CLEAR] + list(pf.MEETINGS),
+def patch_schema():
+    """Built per call, not at import: the legal meeting ids depend on the loaded
+    problem instance, and problems.py can swap that at runtime."""
+    return {
+        "type": "object",
+        "properties": {
+            "patches": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "room": {"type": "string", "enum": list(pf.ROOMS)},
+                        "meeting": {
+                            "type": "integer",
+                            "enum": [CLEAR] + list(pf.MEETINGS),
+                        },
+                        "why": {"type": "string"},
                     },
-                    "why": {"type": "string"},
+                    "required": ["room", "meeting", "why"],
+                    "additionalProperties": False,
                 },
-                "required": ["room", "meeting", "why"],
-                "additionalProperties": False,
-            },
-        }
-    },
-    "required": ["patches"],
-    "additionalProperties": False,
-}
+            }
+        },
+        "required": ["patches"],
+        "additionalProperties": False,
+    }
 
 SYSTEM = """\
 You propose single-cell edits to one time block of a shared meeting schedule.
@@ -278,7 +281,7 @@ class LLMProposer:
                 thinking={"type": "adaptive"},
                 output_config={
                     "effort": "low",
-                    "format": {"type": "json_schema", "schema": PATCH_SCHEMA},
+                    "format": {"type": "json_schema", "schema": patch_schema()},
                 },
                 messages=[{"role": "user", "content": prompt}],
             )

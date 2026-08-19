@@ -34,6 +34,21 @@ ROOMS = ["R1", "R2"]
 SLOTS = [0, 1, 2, 3]    # 4 regions / time blocks
 
 
+def load_problem(problem):
+    """Swap the problem instance the whole loop reads (see problems.py).
+
+    Every function below looks these up on the module at call time, so rebinding
+    them here re-points the entire loop -- harness, proposers, audit -- at a new
+    instance without threading a config object through every signature. Blunt, but
+    the alternative is plumbing that obscures the ~250 lines this file exists to
+    keep readable.
+    """
+    global MEETINGS, ROOMS, SLOTS
+    MEETINGS = dict(problem.meetings)
+    ROOMS = list(problem.rooms)
+    SLOTS = list(problem.slots)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 1 + 2.  SIGNALS  ->  PRESSURE
 #
