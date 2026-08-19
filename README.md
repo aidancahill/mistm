@@ -1,6 +1,6 @@
 # mistm — medium is the message
 
-1. The big idea: a team with no boss
+## 1. The big idea: a team with no boss
 
 Ants build trails without a manager ant. No ant knows the plan. Each one just drops a chemical mark where it walked, and other ants are more likely to walk where the marks are strong. Marks evaporate, so bad trails fade and good ones get refreshed. The ground holds the plan, not any ant.
 
@@ -17,7 +17,7 @@ The whole project turns out to be about that "if."
 
 ---
 
-2. The toy problem
+## 2. The toy problem
 
 Schedule meetings into rooms and time slots. Picture a grid:
 
@@ -34,7 +34,7 @@ Good schedule = every meeting placed exactly once, nobody double-booked in the s
 
 ---
 
-3. The math (it's genuinely small)
+## 3. The math (it's genuinely small)
 
 Pressure = "how bad is this row?"
 
@@ -75,17 +75,17 @@ No step requires any agent to know what any other agent is doing. And it works �
 
 ---
 
-4. Now the actual findings
+## 4. Now the actual findings
 
 The loop working is not the interesting part. The interesting part is everything that went wrong with the scoring.
 
-Finding 1: It solved the score perfectly and never the real problem, 100% of the time
+### Finding 1: It solved the score perfectly and never the real problem, 100% of the time
 
 The system hit pressure = 0 on all 200 test runs. And on all 200 runs, the schedule was garbage — meetings placed twice, meetings missing entirely.
 
 The obvious explanation ("agents can only see one row, and 'this meeting is placed twice' spans rows, so nobody can see it") is true but it's the symptom. The real cause is arithmetic you can do on a napkin:
 
-▎ 8 cells. 4 meetings. The gap term only reaches zero when every cell is full. Filling 8 cells with 4 meetings requires placing at least 4 of them twice.
+> 8 cells. 4 meetings. The gap term only reaches zero when every cell is full. Filling 8 cells with 4 meetings requires placing at least 4 of them twice.
 
 So "pressure zero" required cheating. The metric didn't slowly drift away from the goal under pressure — it contradicted the goal by construction. A clean solve was mathematically unreachable. 100% gaming was the only possible outcome.
 
@@ -93,27 +93,23 @@ This is Goodhart's law: when a measure becomes a target, it stops being a good m
 
 The fix: stop measuring "are all cells full" (occupancy) and measure "is every meeting placed exactly once" (coverage). Gaming dropped 100% → 0%, and it got faster (6 ticks → 4). The old signal was burning effort stuffing cells that nobody ever wanted filled.
 
-Finding 2: The broken signal looked perfect when small and dead when big
+### Finding 2: The broken signal looked perfect when small and dead when big
 
 Same broken signal, bigger boards:
 
-┌────────┬──────────┬───────┬──────────────────────────┬────────────────────────┐
-│  size  │ meetings │ cells │     occupancy signal     │    coverage signal     │
-├────────┼──────────┼───────┼──────────────────────────┼────────────────────────┤
-│ toy    │ 4        │ 8     │ 100% solve, 100% cheated │ 100% solve, 0% cheated │
-├────────┼──────────┼───────┼──────────────────────────┼────────────────────────┤
-│ medium │ 10       │ 24    │ 0% solve                 │ 100% solve             │
-├────────┼──────────┼───────┼──────────────────────────┼────────────────────────┤
-│ scaled │ 20       │ 60    │ 0% solve                 │ 100% solve             │
-└────────┴──────────┴───────┴──────────────────────────┴────────────────────────┘
+| size | meetings | cells | occupancy signal | coverage signal |
+|---|---|---|---|---|
+| toy | 4 | 8 | 100% solve, **100% cheated** | 100% solve, 0% cheated |
+| medium | 10 | 24 | **0% solve** | 100% solve |
+| scaled | 20 | 60 | **0% solve** | 100% solve |
 
 The big runs aren't slow — they're frozen solid (identical final state at 200 ticks and at 3000), parked with 22 duplicate placements and 3 meetings never scheduled.
 
 This is the nastiest ordering possible: a wrong metric looks flawless at prototype scale and only breaks in production. The place you'd test is exactly the place the defect is invisible.
 
-(Worth noting: the test problems are "planted" — a valid conflict-free schedule is built first and the meetings read off it. So a perfect answer provably exists.
+(Worth noting: the test problems are "planted" — a valid conflict-free schedule is built first and the meetings read off it. So a perfect answer provably exists.)
 
-Finding 3: The fix broke one of the project's own rules
+### Finding 3: The fix broke one of the project's own rules
 
 CLAUDE.md lists separability as non-negotiable: a region's score must depend only on itself, so improving one row can never worsen another. That's what mathematically guarantees "everyone climbing their own local hill climbs the global hill."
 
@@ -127,29 +123,25 @@ And coverage still solved 200/200, faster than the provably-safe version.
 
 So separability turns out to be sufficient but not necessary. Something else absorbs the damage — the repo calls it a ratchet: the activation threshold (rows below 0.5 pressure are never touched again) plus cooldowns plus the validation gate together mean the system can't slide backwards even while a quarter of its accepted moves are globally harmful.
 
-Finding 4: The rule's advice was backwards
+### Finding 4: The rule's advice was backwards
 
 The rule said: "if fixing one thing breaks another, decompose further" — i.e. cut into smaller regions. Sounds obviously right.
 
 We held the board completely fixed (20 meetings, 60 cells, same 30-person pool) and changed only how it's chopped into regions:
 
-┌─────────┬──────────────────┬───────────────────┐
-│ regions │ cells per region │ collateral damage │
-├─────────┼──────────────────┼───────────────────┤
-│ 2       │ 30               │ 1.8%              │
-├─────────┼──────────────────┼───────────────────┤
-│ 4       │ 15               │ 7.3%              │
-├─────────┼──────────────────┼───────────────────┤
-│ 10      │ 6                │ 23.4%             │
-└─────────┴──────────────────┴───────────────────┘
+| regions | cells per region | collateral damage |
+|---|---|---|
+| 2 | 30 | **1.8%** |
+| 4 | 15 | 7.3% |
+| 10 | 6 | **23.4%** |
 
 Finer chopping makes it strictly worse. Damage tracks region size, not region count, not problem size.
 
 Why, in hindsight: the only cross-region coupling is "is this meeting's twin somewhere else?" A move does collateral damage exactly when the twin lives in a different region. Make regions fatter and more twins fall inside one region — where they are that region's own business, not somebody else's problem.
 
-The 2-region row was run as a prediction CLAUDE.md has since been amended to say the opposite of what it originally said.
+The 2-region row was run as a prediction, not an observation. CLAUDE.md has since been amended to say the opposite of what it originally said.
 
-Finding 5: Deleting the safety gate didn't break it
+### Finding 5: Deleting the safety gate didn't break it
 
 Non-negotiable #5 is "validate before you write." So we turned it off: apply random edits blindly, no checking.
 
@@ -157,7 +149,7 @@ It still solved 100% of the time. Just ~5× slower (6 ticks → 28).
 
 Why? Because the activation threshold is a second, hidden gate nobody designed as one. Once a row drops below 0.5 pressure it's never proposed on again — so the system can only ratchet downward, even accepting garbage. The lesson: the mechanism you think is decision making may not be the one actually doing the work. (On a non-separable problem this would likely fall apart — untested.)
 
-Finding 6: Weights and thresholds interact in a way that silently freezes real bugs
+### Finding 6: Weights and thresholds interact in a way that silently freezes real bugs
 
 We turned the overlap weight down from 5 to 0.4. Solve rate collapsed from 100% to 4%.
 
@@ -165,29 +157,26 @@ The mechanism: a full row containing one double-booking now scores 0.4, which is
 
 Signal design isn't just about pointing the gradient the right way — every real problem has to score above the activation floor, or it becomes invisible.
 
-Finding 7: The dumb random number proposer was the start the real test is an LLM proposer
+### Finding 7: The dumb random proposer was the start; the real test is an LLM proposer
 
 On the dense instance (20 meetings crammed into 24 cells, so 83% of the board must be filled), only 0.5% of random single-cell edits are improvements. Escaping needs a coordinated swap — "move A here and B there simultaneously" — which a one-cell-at-a-time edit literally cannot express. Random solves it 1.5% of the time.
 
 So we swapped the random guesser for a live Claude call (one flag; nothing else in the loop moved, because the gate treats every proposal as untrusted regardless of who wrote it):
 
-┌───────────┬─────────────────────────────┬────────┐
-│ proposer  │       acceptance rate       │ solves │
-├───────────┼─────────────────────────────┼────────┤
-│ random    │ 1.2% (of 617,496 proposals) │ 3/200  │
-├───────────┼─────────────────────────────┼────────┤
-│ Haiku 4.5 │ 3.4% (of 6,600 proposals)   │ 1/3    │
-└───────────┴─────────────────────────────┴────────┘
+| proposer | acceptance rate | solves |
+|---|---|---|
+| random | 1.2% (of 617,496 proposals) | 3/200 |
+| Haiku 4.5 | **3.4%** (of 6,600 proposals) | 1/3 |
 
 ~2.8× better acceptance than random, measured over 6,600 proposals — that number is solid. The solve rate is not: n=3, and under random's own 1.5% rate you'd see ≥1 solve in 3 tries about 4% of the time by luck. The notebook explicitly refuses to headline "33% vs 1.5%" as dishonest. That restraint is a feature of this repo, not an accident.
 
 And the best sub-lesson: the first live run looked like a clean failure — the LLM did worse than random. Two harness bugs were responsible (a cache that made the model repeat the same rejected moves forever, and a broken capability probe). Both would have been written up as "the model isn't good at this."
 
-▎ When a swapped-in component underperforms, suspect your harness before you suspect the component. They only caught it because the proposer reports its own call/hit/failure counts.
+> When a swapped-in component underperforms, suspect your harness before you suspect the component. They only caught it because the proposer reports its own call/hit/failure counts.
 
 ---
 
-5. The one big idea underneath all of it
+## 5. The one big idea underneath all of it
 
 Everything above is one idea wearing different hats:
 
