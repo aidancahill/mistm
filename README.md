@@ -116,7 +116,8 @@ python3 harness.py --seeds 200 --signal coverage       # the fixed signal
 python3 harness.py --seeds 200 --no-validate           # falsify non-negotiable #5
 python3 harness.py --seeds 200 --overlap-weight 0.4    # break it a different way
 python3 harness.py --problem scaled --signal coverage --seeds 200   # 20 meetings, 60 cells
-python3 harness.py --problem wide --problem tall                    # the partition control pair
+python3 harness.py --problem wide --signal coverage --seeds 200     # partition control: 4 fat regions
+python3 harness.py --problem tall --signal coverage --seeds 200     # partition control: 10 thin ones
 ```
 
 Swapping the random proposer for a live Claude call is one flag — nothing else in the loop
