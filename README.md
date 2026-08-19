@@ -21,10 +21,13 @@ The whole project turns out to be about that "if."
 
 Schedule meetings into rooms and time slots. Picture a grid:
 
-slot 0:   [  ]      [  ]
-slot 1:   [  ]      [  ]
-slot 2:   [  ]      [  ]
-slot 3:   [  ]      [  ]
+```
+            R1        R2
+slot 0:   [    ]    [    ]
+slot 1:   [    ]    [    ]
+slot 2:   [    ]    [    ]
+slot 3:   [    ]    [    ]
+```
 
 4 meetings, 2 rooms, 4 time slots = 8 cells. Each meeting has attendees (meeting 1 = alice + bob, etc.).
 
