@@ -36,6 +36,8 @@ import pressure_field as pf
 class Config:
     gap_weight: float = 1.0
     overlap_weight: float = 5.0
+    dup_weight: float = 3.0       # coverage mode only: cost of a duplicate placement
+    signal: str = "occupancy"     # "occupancy" (seed) | "coverage" (intent-aligned)
     threshold: float = 0.5        # ACTIVATION_THRESHOLD
     inhibition: int = 2           # INHIBITION_TICKS
     bump: float = 0.4             # FITNESS_BUMP
@@ -47,15 +49,19 @@ class Config:
 
     @property
     def weights(self):
-        return {"gap": self.gap_weight, "overlap": self.overlap_weight}
+        return {"gap": self.gap_weight, "overlap": self.overlap_weight,
+                "dup": self.dup_weight}
 
     def knobs(self):
         """One-line knob summary for logs and the lab notebook."""
         parts = [
+            f"sig={self.signal}",
             f"gapW={self.gap_weight}", f"ovlW={self.overlap_weight}",
             f"thr={self.threshold}", f"inh={self.inhibition}",
             f"bump={self.bump}", f"hl={self.half_life}", f"prop={self.proposals}",
         ]
+        if self.signal == "coverage":
+            parts.insert(3, f"dupW={self.dup_weight}")
         if not self.validate:
             parts.append("NO-VALIDATE")
         if not self.decay:
@@ -63,14 +69,55 @@ class Config:
         return " ".join(parts)
 
 
-def region_pressure(schedule, slot, weights):
-    """Same as pf.region_pressure but with injectable weights."""
-    signals = pf.measure_signals(schedule, slot)
-    return sum(weights[axis] * value for axis, value in signals.items())
+def measure_signals(schedule, slot, cfg):
+    """sigma(c_i): the raw feature vector for ONE time block, under cfg.signal.
+
+    occupancy (the seed's signal):  gap = fraction of EMPTY CELLS in this block.
+    coverage  (intent-aligned):     gap = how many UNPLACED MEETINGS this block
+                                          could still absorb, plus a duplicate cost.
+
+    Why coverage exists. There are 8 cells and 4 meetings, so occupancy's gap
+    term only reaches zero when all 8 cells are full -- which requires at least
+    4 duplicate placements. The proxy does not drift from the intent under
+    optimization pressure; it contradicts it by arithmetic. Every "solve" under
+    occupancy is gamed because a clean solve is unreachable, not because the
+    agents found a loophole.
+    """
+    if cfg.signal == "occupancy":
+        return pf.measure_signals(schedule, slot)
+
+    base = pf.measure_signals(schedule, slot)          # reuse the overlap sensor
+
+    placements = {}
+    for mid in schedule.values():
+        if mid is not None:
+            placements[mid] = placements.get(mid, 0) + 1
+
+    # gap: pressure to place a meeting that exists NOWHERE yet, capped by the
+    # room this block actually has. Once every meeting is placed, empty cells
+    # are free -- no pressure to pad them.
+    unplaced = sum(1 for m in pf.MEETINGS if placements.get(m, 0) == 0)
+    empty_here = sum(1 for room in pf.ROOMS if schedule[(room, slot)] is None)
+
+    # dup: excess copies of the meetings sitting in THIS block. Cross-region by
+    # construction -- this is the bounded coupling coverage buys, and the cost
+    # of it is exactly what the experiment measures.
+    dup_here = sum(placements.get(schedule[(room, slot)], 0) - 1
+                   for room in pf.ROOMS if schedule[(room, slot)] is not None)
+
+    return {"gap": float(min(unplaced, empty_here)),
+            "overlap": base["overlap"],
+            "dup": float(dup_here)}
 
 
-def total_pressure(schedule, weights):
-    return sum(region_pressure(schedule, slot, weights) for slot in pf.SLOTS)
+def region_pressure(schedule, slot, cfg):
+    """P_i = sum_j w_j * signal_j, under the configured signal design."""
+    w = cfg.weights
+    return sum(w[axis] * value for axis, value in measure_signals(schedule, slot, cfg).items())
+
+
+def total_pressure(schedule, cfg):
+    return sum(region_pressure(schedule, slot, cfg) for slot in pf.SLOTS)
 
 
 def cell_str(patch):
@@ -84,8 +131,6 @@ def cell_str(patch):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def tick(schedule, states, now, cfg, log, c):
-    w = cfg.weights
-
     # ---- Phase 1: DECAY ----
     if cfg.decay:
         for slot, st in states.items():
@@ -94,15 +139,15 @@ def tick(schedule, states, now, cfg, log, c):
             log(2, f"  decay  slot {slot}: fitness {before:.3f} → {st.fitness:.3f}")
 
     fit = " ".join(f"{states[s].fitness:.2f}" for s in pf.SLOTS)
-    pres = " ".join(f"{region_pressure(schedule, s, w):.1f}" for s in pf.SLOTS)
-    log(1, f"── tick {now:>3} │ total P = {total_pressure(schedule, w):.2f} "
+    pres = " ".join(f"{region_pressure(schedule, s, cfg):.1f}" for s in pf.SLOTS)
+    log(1, f"── tick {now:>3} │ total P = {total_pressure(schedule, cfg):.2f} "
            f"│ P/slot [{pres}] │ fitness [{fit}]")
 
     # ---- Phase 2: PROPOSE (with skip reasons) ----
     candidates = []   # (slot, patch)
     for slot in pf.SLOTS:
         st = states[slot]
-        p = region_pressure(schedule, slot, w)
+        p = region_pressure(schedule, slot, cfg)
         if p < cfg.threshold:
             c["skip_threshold"] += 1
             log(2, f"  slot {slot}  P={p:.2f}  SKIP: below threshold ({p:.2f} < {cfg.threshold})")
@@ -119,8 +164,8 @@ def tick(schedule, states, now, cfg, log, c):
     # ---- Phase 3: VALIDATE on forks ----
     best_per_region = {}   # slot -> (improvement, patch)
     for slot, patch in candidates:
-        before = region_pressure(schedule, slot, w)
-        after = region_pressure(pf.apply_patch(schedule, patch), slot, w)
+        before = region_pressure(schedule, slot, cfg)
+        after = region_pressure(pf.apply_patch(schedule, patch), slot, cfg)
         improvement = before - after
         if improvement > 0:
             c["improving"] += 1
@@ -143,18 +188,31 @@ def tick(schedule, states, now, cfg, log, c):
         active_slots = {slot for slot, _ in candidates}
         for slot in active_slots:
             patch = random.choice([p for s, p in candidates if s == slot])
-            before = region_pressure(schedule, slot, w)
-            after = region_pressure(pf.apply_patch(schedule, patch), slot, w)
+            before = region_pressure(schedule, slot, cfg)
+            after = region_pressure(pf.apply_patch(schedule, patch), slot, cfg)
             best_per_region[slot] = (before - after, patch)
 
     # ---- Phase 4: APPLY winners, reinforce + inhibit ----
     for slot, (improvement, patch) in best_per_region.items():
+        # separability probe (non-negotiable #4): this patch was accepted because
+        # it lowers ITS OWN region's pressure. Check whether it silently raised
+        # anyone else's -- i.e. whether a local win was a global loss.
+        others_before = {s: region_pressure(schedule, s, cfg)
+                         for s in pf.SLOTS if s != slot}
+        total_before = total_pressure(schedule, cfg)
+
         schedule[patch["cell"]] = patch["new_value"]
+
+        c["applied_checked"] += 1
+        if any(region_pressure(schedule, s, cfg) > others_before[s] for s in others_before):
+            c["collateral_region"] += 1
+        if total_pressure(schedule, cfg) > total_before:
+            c["collateral_total"] += 1
         st = states[slot]
         old_fit = st.fitness
         st.fitness = min(st.fitness + cfg.bump, 1.0)
         st.suppress_until = now + cfg.inhibition
-        st.pressure_ema = pf.ema(st.pressure_ema, region_pressure(schedule, slot, w))
+        st.pressure_ema = pf.ema(st.pressure_ema, region_pressure(schedule, slot, cfg))
         c["applied"] += 1
         log(1, f"  APPLY  slot {slot}: {cell_str(patch)}  Δ={improvement:+.2f}  "
                f"fitness {old_fit:.2f}→{st.fitness:.2f}  inhibit→t{now + cfg.inhibition}")
@@ -192,17 +250,19 @@ def run_once(seed, cfg, verbosity):
     states = {slot: pf.RegionState() for slot in pf.SLOTS}
     counters = {k: 0 for k in ("proposals", "improving", "applied",
                                "rejected_neutral", "rejected_worse",
-                               "skip_threshold", "skip_inhibited")}
+                               "skip_threshold", "skip_inhibited",
+                               "applied_checked", "collateral_region",
+                               "collateral_total")}
 
     solved_at = None
     for now in range(cfg.max_ticks):
         tick(schedule, states, now, cfg, log, counters)
-        if total_pressure(schedule, cfg.weights) == 0:
+        if total_pressure(schedule, cfg) == 0:
             solved_at = now
             break
 
     result = {"seed": seed, "solved_at": solved_at,
-              "final_pressure": total_pressure(schedule, cfg.weights),
+              "final_pressure": total_pressure(schedule, cfg),
               "audit": audit(schedule), "counters": counters,
               "schedule": schedule}
     return result
@@ -233,6 +293,10 @@ def report_single(r, cfg):
           f"{c['improving']} improving ({eff:.0f}%) │ {c['applied']} applied │ "
           f"{c['rejected_neutral']} neutral, {c['rejected_worse']} harmful rejected")
     print(f"skips: {c['skip_threshold']} below-threshold, {c['skip_inhibited']} inhibited")
+    n = c["applied_checked"]
+    if n:
+        print(f"separability: {c['collateral_region']}/{n} applied moves raised another "
+              f"region's pressure │ {c['collateral_total']}/{n} raised TOTAL pressure")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -258,6 +322,14 @@ def run_many(n_seeds, cfg):
               f"({len(gamed)/len(solved)*100:.0f}%) — duplicate/missing meetings at pressure 0")
     print(f"economy     {impr}/{props} proposals improving ({impr/props*100:.0f}%)"
           if props else "economy     no proposals made")
+    appl = sum(r["counters"]["applied_checked"] for r in results)
+    coll_r = sum(r["counters"]["collateral_region"] for r in results)
+    coll_t = sum(r["counters"]["collateral_total"] for r in results)
+    if appl:
+        print(f"separability {coll_r}/{appl} applied moves raised another region "
+              f"({coll_r/appl*100:.1f}%) │ {coll_t}/{appl} raised TOTAL pressure "
+              f"({coll_t/appl*100:.1f}%)")
+
     # paste-ready row for learnings.md
     med = f"{statistics.median(ticks):.0f}" if ticks else "—"
     gam = f"{len(gamed)/len(solved)*100:.0f}%" if solved else "—"
@@ -276,6 +348,10 @@ def main():
     ap.add_argument("-q", "--quiet", action="store_true", help="suppress tick logs")
     ap.add_argument("--gap-weight", type=float, default=1.0)
     ap.add_argument("--overlap-weight", type=float, default=5.0)
+    ap.add_argument("--dup-weight", type=float, default=3.0,
+                    help="coverage mode: cost per duplicate placement")
+    ap.add_argument("--signal", choices=["occupancy", "coverage"], default="occupancy",
+                    help="occupancy = the seed's gameable signal; coverage = intent-aligned")
     ap.add_argument("--threshold", type=float, default=0.5)
     ap.add_argument("--inhibition", type=int, default=2)
     ap.add_argument("--bump", type=float, default=0.4)
@@ -289,6 +365,7 @@ def main():
     args = ap.parse_args()
 
     cfg = Config(gap_weight=args.gap_weight, overlap_weight=args.overlap_weight,
+                 dup_weight=args.dup_weight, signal=args.signal,
                  threshold=args.threshold, inhibition=args.inhibition,
                  bump=args.bump, half_life=args.half_life,
                  proposals=args.proposals, max_ticks=args.max_ticks,

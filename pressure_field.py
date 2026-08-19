@@ -239,6 +239,12 @@ if __name__ == "__main__":
         if now % 5 == 0 or tp == 0:
             print(f"tick {now:>2}  total pressure = {tp:.2f}")
         if tp == 0:
-            print("\nsolved — every meeting placed, nobody double-booked:")
+            print("\npressure hit 0 — but that is the PROXY, not the intent:")
             print(pretty(schedule))
+            print("\nNote: with 8 cells and only 4 meetings, the 'gap' signal can\n"
+                  "only reach zero if every cell is filled — which forces duplicate\n"
+                  "placements. A clean solve is unreachable under this signal, so\n"
+                  "every 'solve' here is gamed by construction. That is the point:\n"
+                  "the coordination loop works, the SIGNAL DESIGN is the hard part.\n"
+                  "Run  python3 harness.py --seeds 200 --signal coverage  for the fix.")
             break
