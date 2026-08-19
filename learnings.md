@@ -101,6 +101,52 @@ arm at, and a much better test than the toy.
   matching, the instance becomes nearly unsolvable, and the measurement drowns in
   stalled runs. The 30-person pool in `wide`/`tall` exists to remove that interference.
 
+## First live LLM arm (2026-08-18)
+
+`dense` (20 meetings into 24 cells), coverage signal, 200-tick budget, matched
+control. Haiku 4.5 because it was asked for; the request shape is probed per model,
+so haiku runs without adaptive thinking or effort (the API reports both unsupported).
+
+| proposer | seeds | solve | acceptance | stalled at | API calls |
+|---|---|---|---|---|---|
+| random | 200 | 3/200 (**1.5%**) | 7415/617496 (**1.2%**) | P=7.00, 3 unplaced | — |
+| claude-haiku-4-5 | 3 | 1/3 (**33%**) | 224/6600 (**3.4%**) | P=6.50, 2 unplaced | 595 (64% from pool) |
+
+**What this does and does not show.** The acceptance rate is the trustworthy number:
+~2.8x better than random, measured over 6,600 proposals, and it is what the instance
+was chosen to stress -- `dense` needs coordinated placements that random single-cell
+sampling almost never hits. The solve rate is **not** trustworthy at n=3. Under the
+control's 1.5% rate, seeing at least one solve in three runs happens ~4% of the time
+by chance. That is suggestive and nothing more; it is one success, and quoting "33%
+vs 1.5%" as a headline would be dishonest. The stall points barely separate either
+(2 unplaced vs 3, overlapping ranges).
+
+**Two harness bugs surfaced first, and both would have read as model failures.**
+Worth recording because the first live run *looked* like a clean negative result:
+
+1. A prompt->response cache made the proposer deterministic per region state. Once
+   the gate rejected a region's candidates, the same rejected moves came back forever
+   while random kept sampling. It measured as a 96% hit rate and a worse schedule
+   than random (pressure 52 vs 9). Non-negotiable #7 broken by the cache, not the
+   model. Fixed by pooling candidates and drawing them down across visits.
+2. The capability probe walked the SDK's typed `ModelCapabilities` with `.get()`,
+   raised on every lookup, and reported "supports nothing" -- accidentally right for
+   haiku, a silent downgrade for opus.
+
+The lesson generalises past this repo: when a swapped-in component underperforms, the
+harness is a suspect before the component is. Both bugs were only visible because the
+proposer reports its own call/hit/failure counts; with those hidden, the run produces
+a confident, wrong conclusion about the model.
+
+**Cost:** 595 calls / ~22 minutes for 3 seeds. Pooling served 64% of visits without a
+call. That runtime is why the LLM arm cannot casually be run at 200 seeds, and why
+the acceptance rate -- which converges far faster than solve rate -- is the metric
+worth optimising the experiment around.
+
+**Not yet run, and it is the interesting one.** This was the *fixed* signal. The
+roadmap's actual bet is the occupancy arm: does a stronger proposer game a broken
+signal harder than random search does? Nothing here answers that.
+
 ## Learning References
 
 each reference slotted into the step it supports:

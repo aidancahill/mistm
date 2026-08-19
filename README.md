@@ -190,7 +190,8 @@ so that "did it actually work" has an unambiguous answer.
 - [x] Find and fix the gaming mode; measure what the fix cost
 - [x] Scale to 20 meetings / 6 rooms / 10 slots and re-run the separability probe
 - [x] Isolate what actually drives cross-region damage (region size, not region count)
-- [ ] Swap the random proposer for a live LLM, run it against **both** signals
+- [x] Swap the random proposer for a live LLM (works; ~2.8x acceptance vs random on `dense`)
+- [ ] Run the LLM arm against the **broken** signal — the actual bet, still untested
 - [ ] Probabilistic (softmax / Thompson) selection instead of best-per-region
 
 The scale-up also found the *proposer's* wall, which is where the LLM arm should be pointed
