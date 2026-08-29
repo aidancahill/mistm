@@ -35,6 +35,26 @@ class Problem:
     def cells(self):
         return len(self.rooms) * len(self.slots)
 
+    def ownership(self):
+        """meeting_id -> the ONE region allowed to hold it.
+
+        Read off the planted schedule where there is one, so the planted solution stays
+        reachable under the constraint. Otherwise dealt round-robin, which is how the
+        planted schedules were built in the first place.
+
+        This exists for the `owned` signal, whose entire purpose is to remove the last
+        shared term from the coverage design. Under coverage, "how many meetings are
+        unplaced *anywhere*" is a global fact that every region counts separately -- the
+        confound behind both the region-size table and the board-gate result. Give each
+        meeting a home and that term becomes local, and the whole signal becomes a genuine
+        sum of independent parts.
+        """
+        if self.planted:
+            return {mid: slot for (room, slot), mid in self.planted.items()
+                    if mid is not None}
+        return {mid: self.slots[i % len(self.slots)]
+                for i, mid in enumerate(sorted(self.meetings))}
+
     def describe(self):
         return (f"{self.name}: {len(self.meetings)} meetings, {len(self.rooms)} rooms, "
                 f"{len(self.slots)} slots ({self.cells} cells)")
@@ -136,7 +156,14 @@ HUGE = make_planted("huge", n_meetings=20, n_rooms=30, n_slots=2,
 DENSE = make_planted("dense", n_meetings=20, n_rooms=6, n_slots=4,
                      n_people=12, attendees_per_meeting=2, seed=1)
 
-REGISTRY = {p.name: p for p in (TOY, MEDIUM, SCALED, WIDE, TALL, HUGE, DENSE)}
+# For the "too big for one head" arm of arena.py. 600 cells: a coordinator given a
+# realistic inspection budget can only ever see a slice, so its belief about the rest is
+# permanently stale. That is the regime this project's premise actually claims, and it had
+# never been built.
+BIG = make_planted("big", n_meetings=100, n_rooms=20, n_slots=30,
+                   n_people=40, attendees_per_meeting=2, seed=1)
+
+REGISTRY = {p.name: p for p in (TOY, MEDIUM, SCALED, WIDE, TALL, HUGE, DENSE, BIG)}
 
 
 def get(name):

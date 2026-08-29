@@ -88,7 +88,7 @@ Pressure is a weighted sum of the signals shown to you. Lower is better; zero
 means this block is done."""
 
 
-def build_region_view(schedule, slot, signals, weights):
+def build_region_view(schedule, slot, signals, weights, caste=None):
     """The complete local state a proposer is allowed to see.
 
     Note what is NOT here: any other slot's occupancy. The signal *readings* are
@@ -97,14 +97,21 @@ def build_region_view(schedule, slot, signals, weights):
     summarise global facts ("2 meetings are still unplaced anywhere"), which is
     exactly the bounded coupling the separability probe in harness.py measures the
     cost of. The raw board stays hidden either way.
+
+    Under a caste the view narrows again -- to the axes that caste can sense and the
+    moves it can perform -- because a caste is a smaller animal, not a briefed one.
     """
+    sensed = dict(signals) if caste is None else {
+        axis: value for axis, value in signals.items() if axis in caste.axes}
     return {
         "slot": slot,
         "cells": {room: schedule[(room, slot)] for room in pf.ROOMS},
-        "signals": dict(signals),
-        "weights": {k: weights[k] for k in signals},
-        "pressure": sum(weights[axis] * v for axis, v in signals.items()),
+        "signals": sensed,
+        "weights": {k: weights[k] for k in sensed},
+        "pressure": sum(weights[axis] * v for axis, v in sensed.items()),
         "roster": {mid: sorted(who) for mid, who in pf.MEETINGS.items()},
+        "caste": None if caste is None else {
+            "name": caste.name, "moves": list(caste.moves)},
     }
 
 
@@ -121,8 +128,20 @@ def render_prompt(view, k):
     roster = "\n".join(
         f"  meeting {mid}: {', '.join(who)}" for mid, who in view["roster"].items()
     )
+    role = ""
+    if view.get("caste"):
+        c = view["caste"]
+        legal = {"place": "place a meeting into an EMPTY room",
+                 "evict": "empty a room that currently holds a meeting",
+                 "swap": "replace the meeting in an occupied room with a different one",
+                 "any": "set any room to any meeting, or empty it"}
+        role = ("\nYOUR ROLE: {name}. You perceive only the signals listed below —\n"
+                "other agents perceive signals you do not, and will handle those.\n"
+                "The only edits you can make:\n{moves}\n").format(
+                    name=c["name"],
+                    moves="\n".join(f"  - {legal[m]}" for m in c["moves"]))
     return f"""\
-TIME BLOCK {view['slot']} — current contents
+{role}TIME BLOCK {view['slot']} — current contents
 {cells}
 
 SIGNAL READINGS for this block (total pressure {view['pressure']:g})
@@ -193,9 +212,15 @@ class RandomProposer:
     def __init__(self):
         self.stats = {"calls": 0, "patches": 0}
 
-    def propose(self, schedule, slot, k, signals, weights):
+    def propose(self, schedule, slot, k, signals, weights, caste=None):
+        """A caste narrows WHICH moves are legal; it does not make the proposer smarter.
+
+        That separation is what makes the caste experiment readable: any change in the
+        numbers comes from the sensor/repertoire split, never from a better search.
+        """
         self.stats["calls"] += 1
-        patches = [pf.propose_patch(schedule, slot) for _ in range(k)]
+        patches = ([pf.propose_patch(schedule, slot) for _ in range(k)]
+                   if caste is None else caste.propose(schedule, slot, k))
         self.stats["patches"] += len(patches)
         return patches
 
@@ -212,9 +237,9 @@ class ScriptedProposer:
         self.prompts = [] if record is None else record
         self.stats = {"calls": 0, "patches": 0, "rejected": 0}
 
-    def propose(self, schedule, slot, k, signals, weights):
+    def propose(self, schedule, slot, k, signals, weights, caste=None):
         self.stats["calls"] += 1
-        view = build_region_view(schedule, slot, signals, weights)
+        view = build_region_view(schedule, slot, signals, weights, caste)
         self.prompts.append(render_prompt(view, k))
         raw = self._responses[self._i % len(self._responses)]
         self._i += 1
@@ -296,8 +321,8 @@ class LLMProposer:
             print("[llm] no credential in env or .env; relying on an ant auth profile")
         return anthropic.Anthropic(max_retries=max_retries)
 
-    def propose(self, schedule, slot, k, signals, weights):
-        view = build_region_view(schedule, slot, signals, weights)
+    def propose(self, schedule, slot, k, signals, weights, caste=None):
+        view = build_region_view(schedule, slot, signals, weights, caste)
         key = render_prompt(view, k)
         pool = self._cache.setdefault(key, [])
 
