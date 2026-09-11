@@ -163,7 +163,18 @@ DENSE = make_planted("dense", n_meetings=20, n_rooms=6, n_slots=4,
 BIG = make_planted("big", n_meetings=100, n_rooms=20, n_slots=30,
                    n_people=40, attendees_per_meeting=2, seed=1)
 
-REGISTRY = {p.name: p for p in (TOY, MEDIUM, SCALED, WIDE, TALL, HUGE, DENSE, BIG)}
+# For the reach experiment in arena.py. Same shape as `scaled` -- two meetings per slot,
+# so the planted answer fills two rooms end to end and leaves four empty -- but 20 and 30
+# slots long instead of 10. A booking displaced from a full column leaves a gap whose
+# distance to the nearest end of the column grows with the column, and that distance is
+# how far an agent has to reach to close it in one move.
+LONG20 = make_planted("long20", n_meetings=40, n_rooms=6, n_slots=20,
+                      n_people=12, attendees_per_meeting=2, seed=1)
+LONG30 = make_planted("long30", n_meetings=60, n_rooms=6, n_slots=30,
+                      n_people=12, attendees_per_meeting=2, seed=1)
+
+REGISTRY = {p.name: p for p in (TOY, MEDIUM, SCALED, WIDE, TALL, HUGE, DENSE, BIG,
+                                LONG20, LONG30)}
 
 
 def get(name):
