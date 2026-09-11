@@ -18,7 +18,7 @@ Whatever coordination happens comes from agents reacting to a board that other a
 changed.
 
 The purpose of the project is to find out whether that arrangement is a good idea, and to
-be specific about which parts of it are load-bearing.
+be specific about which parts of it matter.
 
 ---
 
@@ -140,8 +140,8 @@ No step requires any agent to know what another agent is doing.
 3. **Stored values must fade.** Anything an agent leaves behind decays on a half-life
    unless refreshed. *Status: tested twice, with opposite answers, and the second is the
    one to use. From an empty board no note ever goes stale, because nothing is ever
-   removed, and the half-life measured as a knob with no effect. From a scrambled board,
-   where bookings get removed, the fade rate is load-bearing: at the pairwise rung with
+   removed, and the half-life measured as a parameter with no effect. From a scrambled board,
+   where bookings get removed, the fade rate matters: at the pairwise rung with
    every agent present, a half-life of 0.5 steps solves in 57 steps and a half-life of 50
    takes 246 steps and four times the proposals, carrying 14 stale notes per step. With
    60% of agents absent there is an interior best, half-life 2 to 5 at about 68 steps,
@@ -150,7 +150,7 @@ No step requires any agent to know what another agent is doing.
    must go away, how fast is a real parameter with a real optimum under outages, and a
    half-life is one adequate way to do it among others. The other half of the rule,
    agents re-asserting what their own region shows, is what makes any of this safe, and
-   it is the load-bearing part.*
+   it is the part that matters.*
 
 4. **A region's score should depend only on that region.** If changing one region can
    worsen another, redraw the regions so the interaction falls inside one of them.
@@ -166,7 +166,7 @@ No step requires any agent to know what another agent is doing.
 
 5. **Nothing is written without being checked first.** Apply the change to a copy, keep it
    only if the score does not get worse. *Status: confirmed as to the checking; the rule
-   used to say "improves", and that was wrong. Every valley found in the repair regime is a
+   used to say "improves", and that was wrong. Every stuck state found in the repair regime is a
    move that changes the score by exactly zero, which a strict rule refuses whoever proposes
    it and however far they can see. Accepting a zero-change move three times in ten costs
    nothing on boards that were already solving and takes the contiguity rung from 15% to
@@ -190,7 +190,7 @@ No step requires any agent to know what another agent is doing.
    system worse than acting on nothing.*
 
 7. **Keep some exploration, and pause a region briefly after changing it.**
-   *Status: the pause is load-bearing. The exploration budget was never isolated.*
+   *Status: the pause is necessary. The exploration budget was never isolated.*
 
 ---
 
@@ -356,7 +356,7 @@ coordinator's 4%. The control settled it: an exact trace with a random fifth of 
 notes hidden each step solves 89%, with or without absent agents, so the fading, the
 re-assertion and the outages contributed nothing. Hidden notes make rooms look emptier
 than they are, which licenses removals a correct view refuses, and that is what a greedy
-search needs to leave a valley. Errors in the other direction, phantom bookings, take it
+search needs to leave a local minimum. Errors in the other direction, phantom bookings, take it
 to 0%. This is a fact about the problem, not the design: neither arm can make things
 temporarily worse on purpose, and under-reporting the constraint is an accidental way of
 doing so. Do not cite it as fading helping.
@@ -367,7 +367,7 @@ against the workers' 19% on the contiguity rung, inside the noise, and a tie eve
 else. The unsolved boards are stuck, not slow, and what is left on them is duplicates
 sitting inside a room's occupied run, where clearing one opens a gap that costs more than
 the duplicate saves and moving one is a flat move. Rule 5's strict-improvement check
-refuses flat moves whoever proposes them and however far they can see. So the valley that
+refuses flat moves whoever proposes them and however far they can see. So the stuck state that
 has appeared three times today is the acceptance rule, not the proposer and not the view.
 
 That change to rule 5 has been run. Accepting flat moves lifts both arms together, as
